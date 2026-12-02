@@ -13,6 +13,12 @@ export interface DbUser {
   createdAt: string;
 }
 
+export interface DbProductColor {
+  name: string;
+  hex: string;
+  image?: string;
+}
+
 export interface DbProduct {
   id: string;
   name: string;
@@ -26,6 +32,8 @@ export interface DbProduct {
   image: string;
   thumb?: string;
   images?: string[];
+  colors?: DbProductColor[];
+  video?: string;
   createdAt: string;
 }
 
@@ -239,10 +247,11 @@ export async function listProducts(): Promise<DbProduct[]> {
     await ensureMysqlSchema();
     const db = getMysqlPool();
     const [rows] = await db.query<RowDataPacket[]>(
-      'SELECT id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json, created_at FROM products ORDER BY created_at DESC',
+      'SELECT id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json, colors_json, video_url, created_at FROM products ORDER BY created_at DESC',
     );
     return rows.map((r) => {
       const imgs = parseJsonSafe<string[]>(r.images_json, []);
+      const colors = parseJsonSafe<DbProductColor[]>(r.colors_json, []);
       return {
         id: String(r.id),
         name: String(r.name),
@@ -256,6 +265,8 @@ export async function listProducts(): Promise<DbProduct[]> {
         image: String(r.thumb || r.image || ''),
         thumb: r.thumb ? String(r.thumb) : undefined,
         images: imgs.length ? imgs : r.image ? [String(r.image)] : undefined,
+        colors: colors.length ? colors : undefined,
+        video: r.video_url ? String(r.video_url) : undefined,
         createdAt: new Date(r.created_at).toISOString(),
       };
     });
@@ -271,17 +282,19 @@ export async function createProduct(
   const id = input.id || randomUUID();
   const createdAt = new Date().toISOString();
   const images = input.images && input.images.length ? input.images : input.image ? [input.image] : [];
+  const colors = input.colors && input.colors.length ? input.colors : undefined;
+  const video = input.video?.trim() || undefined;
 
   if (isMysqlConfigured()) {
     await ensureMysqlSchema();
     const db = getMysqlPool();
     await db.query(
-      `INSERT INTO products (id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO products (id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json, colors_json, video_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          name = VALUES(name), cat = VALUES(cat), price = VALUES(price), old_price = VALUES(old_price),
          description = VALUES(description), tag = VALUES(tag), image = VALUES(image),
-         thumb = VALUES(thumb), images_json = VALUES(images_json)`,
+         thumb = VALUES(thumb), images_json = VALUES(images_json), colors_json = VALUES(colors_json), video_url = VALUES(video_url)`,
       [
         id,
         input.name,
@@ -292,16 +305,18 @@ export async function createProduct(
         input.tag || null,
         Number(input.rating) || 4.9,
         Number(input.reviews) || 1,
-        input.image || '',
+        input.image || images[0] || '',
         input.thumb || null,
         JSON.stringify(images),
+        colors ? JSON.stringify(colors) : null,
+        video || null,
       ],
     );
-    return { ...input, id, images, createdAt };
+    return { ...input, id, images, colors, video, createdAt };
   }
 
   const store = readLocalStore();
-  const record: DbProduct = { ...input, id, images, createdAt };
+  const record: DbProduct = { ...input, id, images, colors, video, createdAt };
   const idx = store.products.findIndex((p) => p.id === id);
   if (idx >= 0) {
     store.products[idx] = record;
@@ -320,16 +335,21 @@ export async function updateProduct(
     await ensureMysqlSchema();
     const db = getMysqlPool();
     const [existingRows] = await db.query<RowDataPacket[]>(
-      'SELECT id, name, cat, price, old_price, description, tag, image, thumb, images_json FROM products WHERE id = ? LIMIT 1',
+      'SELECT id, name, cat, price, old_price, description, tag, image, thumb, images_json, colors_json, video_url FROM products WHERE id = ? LIMIT 1',
       [id],
     );
     const existing = existingRows[0];
     if (!existing) return false;
     const nextImages =
       input.images ?? (input.image ? [input.image] : parseJsonSafe<string[]>(existing.images_json, []));
+    const nextColors =
+      input.colors !== undefined
+        ? input.colors
+        : parseJsonSafe<DbProductColor[]>(existing.colors_json, []);
+    const nextVideo = input.video !== undefined ? input.video : existing.video_url;
     await db.query(
       `UPDATE products
-       SET name = ?, cat = ?, price = ?, old_price = ?, description = ?, tag = ?, image = ?, thumb = ?, images_json = ?
+       SET name = ?, cat = ?, price = ?, old_price = ?, description = ?, tag = ?, image = ?, thumb = ?, images_json = ?, colors_json = ?, video_url = ?
        WHERE id = ?`,
       [
         input.name ?? existing.name,
@@ -341,6 +361,8 @@ export async function updateProduct(
         input.image ?? existing.image,
         input.thumb !== undefined ? input.thumb || null : existing.thumb,
         JSON.stringify(nextImages),
+        nextColors && nextColors.length ? JSON.stringify(nextColors) : null,
+        nextVideo ? String(nextVideo).trim() || null : null,
         id,
       ],
     );

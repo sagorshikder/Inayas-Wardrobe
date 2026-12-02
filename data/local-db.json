@@ -1,0 +1,19 @@
+{
+  "users": [
+    {
+      "id": "082687b3-c344-41da-9fc7-9371cbc6e4e5",
+      "email": "sagorshikder707@gmail.com",
+      "passwordHash": "a1eea3954fd1df07750b5565f4dd25d3:1580995077eff97e17eaea42c9bde7a422797db3e290c65bebdd0df44abc9dfe3da9c031b0f57387b5787e689e4ced16e7fc669ed1d44db954b5822586c60ecc",
+      "name": "Store Owner",
+      "role": "admin",
+      "createdAt": "2026-12-02T09:10:34.433Z"
+    }
+  ],
+  "products": [],
+  "orders": [],
+  "inquiries": [],
+  "gallery": [],
+  "reviews": [],
+  "siteText": {},
+  "siteImages": {}
+}

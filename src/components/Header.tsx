@@ -137,55 +137,69 @@ export function Header() {
         </div>
       </div>
 
-      {/* Main Sticky Header (Clean 3-Zone Contract) */}
+      {/* Main Sticky Header (Left-aligned Brand + Nav, Right-aligned Utilities) */}
       <header className="sticky top-0 z-30 bg-[#f7f2ea]/95 dark:bg-[#17110d]/95 border-b border-[#dccfbe] dark:border-[#3d2f25]">
-        <div className="max-w-[1440px] mx-auto px-2.5 sm:px-4 md:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
-          {/* Zone 1: Brand Mark */}
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('/');
-            }}
-            className="flex items-center gap-1.5 sm:gap-3 whitespace-nowrap min-w-0 shrink group"
-          >
-            <img
-              src={STUDIO_MEDIA.logo}
-              alt="Inaya's Wardrobe logo"
-              className="h-7 sm:h-11 md:h-12 w-auto block rounded-md shrink-0"
-              referrerPolicy="no-referrer"
-            />
-            <span className="font-display text-[11px] sm:text-lg md:text-xl tracking-[0.02em] sm:tracking-[0.06em] text-[#22140d] dark:text-[#f1e6d8] border-l border-[#dccfbe] dark:border-[#3d2f25] pl-1.5 sm:pl-3 truncate">
-              INAYA&apos;S WARDROBE
-            </span>
-          </a>
+        <div className="max-w-[1440px] mx-auto px-2.5 sm:px-4 md:px-6 py-2 sm:py-2.5 flex items-center gap-2 sm:gap-4 lg:gap-6">
+          {/* Left Group: Mobile Menu Toggle + Brand Mark + Primary Navigation */}
+          <div className="flex items-center gap-2 sm:gap-3 lg:gap-5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Toggle mobile menu"
+              aria-expanded={mobileMenuOpen}
+              className="lg:hidden w-8 h-8 sm:w-10 sm:h-10 rounded-full border border-[#dccfbe] dark:border-[#3d2f25] grid place-items-center text-[#22140d] dark:text-[#f1e6d8] shrink-0 cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
 
-          {/* Zone 2: Single-Line Navigation */}
-          <nav aria-label="Primary navigation" className="hidden lg:flex items-center gap-1">
-            {navItems.map((item) => {
-              const active = currentPath === item.to;
-              return (
-                <a
-                  key={item.to}
-                  href={item.to}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigate(item.to);
-                  }}
-                  className={`px-3 py-2 text-sm whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                    active
-                      ? 'border-[#cf9a3e] text-[#86570f] dark:text-[#e5a362] font-semibold'
-                      : 'border-transparent text-[#22140d]/85 dark:text-[#f1e6d8]/85 hover:border-[#dccfbe] dark:hover:border-[#3d2f25]'
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
-            })}
-          </nav>
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/');
+              }}
+              className="flex items-center gap-1.5 sm:gap-3 whitespace-nowrap min-w-0 shrink group"
+            >
+              <img
+                src={STUDIO_MEDIA.logo}
+                alt="Inaya's Wardrobe logo"
+                className="h-7 sm:h-11 md:h-12 w-auto block rounded-md shrink-0"
+                referrerPolicy="no-referrer"
+              />
+              <span className="font-display text-[11px] sm:text-lg md:text-xl tracking-[0.02em] sm:tracking-[0.06em] text-[#22140d] dark:text-[#f1e6d8] border-l border-[#dccfbe] dark:border-[#3d2f25] pl-1.5 sm:pl-3 truncate">
+                INAYA&apos;S WARDROBE
+              </span>
+            </a>
 
-          {/* Zone 3: Primary Action & Utility Controls */}
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <nav
+              aria-label="Primary navigation"
+              className="hidden lg:flex items-center gap-1 border-l border-[#dccfbe] dark:border-[#3d2f25] pl-4"
+            >
+              {navItems.map((item) => {
+                const active = currentPath === item.to;
+                return (
+                  <a
+                    key={item.to}
+                    href={item.to}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(item.to);
+                    }}
+                    className={`px-3 py-2 text-sm whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                      active
+                        ? 'border-[#cf9a3e] text-[#86570f] dark:text-[#e5a362] font-semibold'
+                        : 'border-transparent text-[#22140d]/85 dark:text-[#f1e6d8]/85 hover:border-[#dccfbe] dark:hover:border-[#3d2f25]'
+                    }`}
+                  >
+                    {item.label}
+                  </a>
+                );
+              })}
+            </nav>
+          </div>
+
+          {/* Right Group: Primary Action & Utility Controls */}
+          <div className="ml-auto flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={toggleLang}
@@ -326,16 +340,6 @@ export function Header() {
                 </div>
               )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label="Toggle mobile menu"
-              aria-expanded={mobileMenuOpen}
-              className="lg:hidden w-7 h-7 sm:w-10 sm:h-10 rounded-full border border-[#dccfbe] dark:border-[#3d2f25] grid place-items-center text-[#22140d] dark:text-[#f1e6d8] cursor-pointer"
-            >
-              {mobileMenuOpen ? <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Menu className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
-            </button>
           </div>
         </div>
 

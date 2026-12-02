@@ -28,6 +28,12 @@ import aboutWorkshop from '../assets/images/about_workshop_1795173612517.webp';
 import brandLogo from '../assets/images/brand_logo.webp';
 import heroCover from '../assets/images/hero_cover.webp';
 
+export interface ProductColorOption {
+  name: string;
+  hex: string;
+  image?: string;
+}
+
 export interface ProductRecord {
   id: string;
   name: string;
@@ -41,6 +47,8 @@ export interface ProductRecord {
   image: string;
   thumb?: string;
   images?: string[];
+  colors?: ProductColorOption[];
+  video?: string;
 }
 
 export interface CategoryRecord {

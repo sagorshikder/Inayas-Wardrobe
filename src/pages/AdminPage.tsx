@@ -1,18 +1,28 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  CheckCircle2,
+  Clock,
   Database,
+  FileSpreadsheet,
+  Film,
   Image as ImageIcon,
+  LayoutGrid,
   LogIn,
   LogOut,
   MessageSquare,
   Package,
+  Palette,
   Pencil,
   Plus,
+  Search,
   Settings,
   ShieldAlert,
   ShoppingBag,
   Star,
+  Table as TableIcon,
   Trash2,
+  X,
+  XCircle,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
@@ -20,10 +30,28 @@ import {
   DEFAULT_SITE_TEXT,
   STORE_CATEGORIES,
   STUDIO_MEDIA,
+  type ProductColorOption,
   type ProductRecord,
   type SiteTextConfig,
 } from '../data/catalog';
 import { formatTaka } from '../utils/commerce';
+import {
+  computeOrderSummary,
+  downloadOrdersCsv,
+  downloadOrdersXlsx,
+  formatOrderDateBd,
+} from '../utils/excelExport';
+
+const COLOR_PRESETS: ProductColorOption[] = [
+  { name: 'Walnut Brown', hex: '#6b4a32' },
+  { name: 'Natural Oak', hex: '#c49a62' },
+  { name: 'Matte White', hex: '#f1ede6' },
+  { name: 'Charcoal Grey', hex: '#444446' },
+  { name: 'Royal Teak', hex: '#8b5a2b' },
+  { name: 'Espresso Black', hex: '#241913' },
+  { name: 'Mahogany Red', hex: '#6e2c23' },
+  { name: 'Champagne Cream', hex: '#e5d4b7' },
+];
 
 type AdminTab = 'products' | 'orders' | 'inquiries' | 'gallery' | 'reviews' | 'settings';
 
@@ -110,7 +138,7 @@ export function AdminPage() {
   const [setupToken, setSetupToken] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
-  // Product editor state
+  // Product editor state (multi-photo, colors & video)
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pName, setPName] = useState('');
   const [pCat, setPCat] = useState('Wardrobe');
@@ -118,9 +146,20 @@ export function AdminPage() {
   const [pOld, setPOld] = useState('');
   const [pTag, setPTag] = useState('');
   const [pDesc, setPDesc] = useState('');
-  const [pImage, setPImage] = useState('');
+  const [pImages, setPImages] = useState<string[]>([]);
   const [pThumb, setPThumb] = useState('');
+  const [pColors, setPColors] = useState<ProductColorOption[]>([]);
+  const [newColorName, setNewColorName] = useState('');
+  const [newColorHex, setNewColorHex] = useState('#6b4a32');
+  const [pVideo, setPVideo] = useState('');
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
+
+  // Order Excel Sheet filters
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'All' | OrderDoc['status']>('All');
+  const [orderViewMode, setOrderViewMode] = useState<'sheet' | 'cards'>('sheet');
 
   // Gallery upload state
   const [gCat, setGCat] = useState('Wardrobe');
@@ -210,8 +249,12 @@ export function AdminPage() {
     setPOld('');
     setPTag('');
     setPDesc('');
-    setPImage('');
+    setPImages([]);
     setPThumb('');
+    setPColors([]);
+    setNewColorName('');
+    setNewColorHex('#6b4a32');
+    setPVideo('');
   };
 
   const uploadWebpAsset = async (
@@ -232,18 +275,113 @@ export function AdminPage() {
   };
 
   const handleProductImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length) return;
+    const remainingSlots = Math.max(0, 10 - pImages.length);
+    if (remainingSlots <= 0) {
+      showToast('Maximum 10 photos per product');
+      return;
+    }
+    const batch = files.slice(0, remainingSlots);
+    setUploadingImages(true);
     try {
-      const [fullUrl, thumbUrl] = await Promise.all([
-        uploadWebpAsset(file, 960, 0.8, 'prod'),
-        uploadWebpAsset(file, 420, 0.74, 'thumb'),
-      ]);
-      setPImage(fullUrl);
-      setPThumb(thumbUrl);
-      showToast('WebP photo uploaded');
+      const uploadedUrls: string[] = [];
+      let nextThumb = pThumb;
+      for (let i = 0; i < batch.length; i += 1) {
+        const file = batch[i];
+        const isFirstOverall = pImages.length === 0 && i === 0;
+        if (isFirstOverall) {
+          const [fullUrl, thumbUrl] = await Promise.all([
+            uploadWebpAsset(file, 960, 0.8, 'prod'),
+            uploadWebpAsset(file, 420, 0.74, 'thumb'),
+          ]);
+          uploadedUrls.push(fullUrl);
+          nextThumb = thumbUrl;
+        } else {
+          const fullUrl = await uploadWebpAsset(file, 960, 0.8, 'prod');
+          uploadedUrls.push(fullUrl);
+        }
+      }
+      setPImages((prev) => [...prev, ...uploadedUrls].slice(0, 10));
+      if (nextThumb) setPThumb(nextThumb);
+      showToast(`${uploadedUrls.length} WebP photo${uploadedUrls.length > 1 ? 's' : ''} uploaded`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not process image');
+    } finally {
+      setUploadingImages(false);
+    }
+  };
+
+  const handleRemoveProductPhoto = (index: number) => {
+    setPImages((prev) => {
+      const removed = prev[index];
+      const next = prev.filter((_, i) => i !== index);
+      if (removed) {
+        setPColors((cols) => cols.map((c) => (c.image === removed ? { ...c, image: undefined } : c)));
+      }
+      return next;
+    });
+  };
+
+  const handleSetCoverPhoto = (index: number) => {
+    setPImages((prev) => {
+      if (index <= 0 || index >= prev.length) return prev;
+      const target = prev[index];
+      return [target, ...prev.filter((_, i) => i !== index)];
+    });
+    showToast('Updated cover photo');
+  };
+
+  const handleAddColorOption = (preset?: ProductColorOption) => {
+    const name = (preset ? preset.name : newColorName).trim();
+    const hex = preset ? preset.hex : newColorHex;
+    if (!name) {
+      showToast('Enter a color name');
+      return;
+    }
+    if (pColors.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
+      showToast(`${name} is already added`);
+      return;
+    }
+    if (pColors.length >= 12) {
+      showToast('Maximum 12 color options');
+      return;
+    }
+    setPColors((prev) => [...prev, { name, hex }]);
+    if (!preset) {
+      setNewColorName('');
+    }
+  };
+
+  const handleProductVideoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 30 * 1024 * 1024) {
+      showToast('Video must be under 30 MB (or paste a YouTube/TikTok link)');
+      return;
+    }
+    setUploadingVideo(true);
+    try {
+      const res = await fetch('/api/admin/upload-video', {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'video/mp4',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: file,
+      });
+      const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!res.ok || !body.url) {
+        throw new Error(body.error || 'Video upload failed');
+      }
+      setPVideo(body.url);
+      showToast('Product video uploaded');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not upload video');
+    } finally {
+      setUploadingVideo(false);
     }
   };
 
@@ -258,6 +396,7 @@ export function AdminPage() {
 
     setSavingProduct(true);
     try {
+      const coverImage = pImages[0] || undefined;
       const payload = {
         name: trimmedName,
         cat: pCat.trim() || 'Wardrobe',
@@ -265,9 +404,11 @@ export function AdminPage() {
         old: pOld && Number(pOld) > 0 ? Number(pOld) : 0,
         desc: pDesc.trim(),
         tag: pTag.trim() || undefined,
-        image: pImage || undefined,
-        images: pImage ? [pImage] : undefined,
-        thumb: pThumb || undefined,
+        image: coverImage,
+        images: pImages,
+        thumb: pThumb || coverImage,
+        colors: pColors,
+        video: pVideo.trim(),
       };
 
       if (editingId) {
@@ -525,6 +666,28 @@ export function AdminPage() {
     }
   };
 
+  const orderSummary = useMemo(() => computeOrderSummary(orders), [orders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderStatusFilter !== 'All' && o.status !== orderStatusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const itemsText = o.items.map((i) => i.name).join(' ').toLowerCase();
+      return (
+        o.id.toLowerCase().includes(q) ||
+        o.name.toLowerCase().includes(q) ||
+        o.phone.toLowerCase().includes(q) ||
+        o.address.toLowerCase().includes(q) ||
+        itemsText.includes(q)
+      );
+    });
+  }, [orders, orderSearch, orderStatusFilter]);
+
+  const filteredSummary = useMemo(() => computeOrderSummary(filteredOrders), [filteredOrders]);
+
   if (!authReady) {
     return (
       <main className="min-h-[65vh] grid place-items-center px-6">
@@ -692,7 +855,7 @@ export function AdminPage() {
 
         {/* Products Tab */}
         {tab === 'products' && (
-          <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] gap-8 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-8 items-start">
             <form
               onSubmit={handleSaveProduct}
               className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] p-6 space-y-4"
@@ -784,26 +947,241 @@ export function AdminPage() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold mb-1">Product Image</label>
+              {/* Multi-photo uploader (5+ recommended, up to 10) */}
+              <div className="p-3.5 rounded-xl border border-[#dccfbe] dark:border-[#3d2f25] bg-[#f7f2ea]/30 dark:bg-[#17110d]/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold inline-flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-[#86570f] dark:text-[#e5a362]" />
+                    <span>Product Photos (5+ supported, max 10)</span>
+                  </label>
+                  <span
+                    className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                      pImages.length >= 5
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-[#cf9a3e]/20 text-[#86570f] dark:text-[#e5a362]'
+                    }`}
+                  >
+                    {pImages.length} / 10
+                  </span>
+                </div>
+
                 <input
                   type="file"
                   accept="image/*"
+                  multiple
+                  disabled={uploadingImages || pImages.length >= 10}
                   onChange={handleProductImageUpload}
-                  className="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#cf9a3e] file:text-[#22140d] file:font-semibold"
+                  className="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#cf9a3e] file:text-[#22140d] file:font-semibold cursor-pointer"
                 />
-                {pImage && (
-                  <img
-                    src={pImage}
-                    alt="Preview"
-                    className="mt-2 h-24 w-32 object-cover rounded-lg border border-[#dccfbe] dark:border-[#3d2f25]"
+                {uploadingImages && (
+                  <p className="text-[11px] text-[#86570f] dark:text-[#e5a362]">
+                    Compressing &amp; uploading photos to WebP...
+                  </p>
+                )}
+
+                {pImages.length > 0 && (
+                  <div className="grid grid-cols-5 gap-2 pt-1">
+                    {pImages.map((src, idx) => (
+                      <div
+                        key={`${src}-${idx}`}
+                        className="relative group rounded-lg overflow-hidden border border-[#dccfbe] dark:border-[#3d2f25] bg-[#ece3d6]"
+                      >
+                        <img src={src} alt={`Photo ${idx + 1}`} className="w-full h-14 object-cover" />
+                        <button
+                          type="button"
+                          aria-label={`Remove photo ${idx + 1}`}
+                          onClick={() => handleRemoveProductPhoto(idx)}
+                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/75 text-white grid place-items-center text-[10px] cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                        {idx === 0 ? (
+                          <span className="absolute bottom-0 inset-x-0 bg-[#cf9a3e] text-[#22140d] text-[9px] font-bold text-center py-0.5">
+                            Cover
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleSetCoverPhoto(idx)}
+                            className="absolute bottom-0 inset-x-0 bg-black/65 text-white text-[9px] text-center py-0.5 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                          >
+                            #{idx + 1} Set Cover
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Color Swatches & Color-to-Photo Linking */}
+              <div className="p-3.5 rounded-xl border border-[#dccfbe] dark:border-[#3d2f25] bg-[#f7f2ea]/30 dark:bg-[#17110d]/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold inline-flex items-center gap-1.5">
+                    <Palette className="w-3.5 h-3.5 text-[#86570f] dark:text-[#e5a362]" />
+                    <span>Available Colors &amp; Photo Link</span>
+                  </label>
+                  <span className="text-[11px] text-[#6a584b] dark:text-[#b8a898]">
+                    {pColors.length} added
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {COLOR_PRESETS.map((preset) => {
+                    const active = pColors.some(
+                      (c) => c.name.toLowerCase() === preset.name.toLowerCase(),
+                    );
+                    return (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => handleAddColorOption(preset)}
+                        disabled={active}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#cf9a3e] bg-[#cf9a3e]/20 opacity-60'
+                            : 'border-[#dccfbe] dark:border-[#3d2f25] bg-white dark:bg-[#241a14] hover:border-[#cf9a3e]'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                          style={{ backgroundColor: preset.hex }}
+                        />
+                        <span>{preset.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex gap-2 items-center pt-1">
+                  <input
+                    type="color"
+                    aria-label="Pick custom color"
+                    value={newColorHex}
+                    onChange={(e) => setNewColorHex(e.target.value)}
+                    className="w-9 h-8 p-0.5 rounded border border-[#dccfbe] dark:border-[#3d2f25] bg-white cursor-pointer shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={newColorName}
+                    onChange={(e) => setNewColorName(e.target.value)}
+                    placeholder="Custom color name (e.g. Royal Teak)"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[#dccfbe] dark:border-[#3d2f25] bg-white dark:bg-[#241a14] text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleAddColorOption()}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#cf9a3e]/25 text-[#86570f] dark:text-[#e5a362] font-semibold text-xs hover:bg-[#cf9a3e]/40 cursor-pointer shrink-0"
+                  >
+                    + Add
+                  </button>
+                </div>
+
+                {pColors.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    {pColors.map((col, idx) => (
+                      <div
+                        key={col.name}
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] text-xs"
+                      >
+                        <input
+                          type="color"
+                          aria-label={`Color picker for ${col.name}`}
+                          value={col.hex}
+                          onChange={(e) =>
+                            setPColors((prev) =>
+                              prev.map((c, i) => (i === idx ? { ...c, hex: e.target.value } : c)),
+                            )
+                          }
+                          className="w-6 h-6 p-0 border-0 rounded cursor-pointer shrink-0"
+                        />
+                        <span className="font-medium truncate flex-1">{col.name}</span>
+                        {pImages.length > 0 && (
+                          <select
+                            aria-label={`Link photo for ${col.name}`}
+                            value={col.image || ''}
+                            onChange={(e) =>
+                              setPColors((prev) =>
+                                prev.map((c, i) =>
+                                  i === idx ? { ...c, image: e.target.value || undefined } : c,
+                                ),
+                              )
+                            }
+                            className="px-1.5 py-1 rounded border border-[#dccfbe] dark:border-[#3d2f25] bg-[#f7f2ea] dark:bg-[#17110d] text-[11px] max-w-[115px]"
+                          >
+                            <option value="">Auto photo</option>
+                            {pImages.map((imgUrl, pIdx) => (
+                              <option key={`${imgUrl}-${pIdx}`} value={imgUrl}>
+                                Photo #{pIdx + 1}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${col.name}`}
+                          onClick={() => setPColors((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-red-600 dark:text-red-400 hover:bg-red-500/10 p-1 rounded cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Product Video (Upload MP4/WebM or Paste YouTube/Video URL) */}
+              <div className="p-3.5 rounded-xl border border-[#dccfbe] dark:border-[#3d2f25] bg-[#f7f2ea]/30 dark:bg-[#17110d]/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold inline-flex items-center gap-1.5">
+                    <Film className="w-3.5 h-3.5 text-[#86570f] dark:text-[#e5a362]" />
+                    <span>Product Video (Optional)</span>
+                  </label>
+                  {pVideo && (
+                    <button
+                      type="button"
+                      onClick={() => setPVideo('')}
+                      className="text-[11px] text-red-600 dark:text-red-400 underline cursor-pointer"
+                    >
+                      Remove Video
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime"
+                  disabled={uploadingVideo}
+                  onChange={handleProductVideoUpload}
+                  className="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#cf9a3e] file:text-[#22140d] file:font-semibold cursor-pointer"
+                />
+                {uploadingVideo && (
+                  <p className="text-[11px] text-[#86570f] dark:text-[#e5a362]">
+                    Uploading video to server (max 30 MB)...
+                  </p>
+                )}
+
+                <input
+                  type="text"
+                  value={pVideo}
+                  onChange={(e) => setPVideo(e.target.value)}
+                  placeholder="Or paste YouTube / TikTok / direct .mp4 URL"
+                  className="w-full px-3 py-1.5 rounded-lg border border-[#dccfbe] dark:border-[#3d2f25] bg-white dark:bg-[#241a14] text-xs"
+                />
+
+                {pVideo && /\.(mp4|webm|mov)(\?.*)?$/i.test(pVideo) && (
+                  <video
+                    src={pVideo}
+                    controls
+                    className="w-full max-h-36 rounded-lg border border-[#dccfbe] dark:border-[#3d2f25] bg-black"
                   />
                 )}
               </div>
 
               <button
                 type="submit"
-                disabled={savingProduct}
+                disabled={savingProduct || uploadingImages || uploadingVideo}
                 className="w-full py-2.5 rounded-lg bg-[#cf9a3e] text-[#22140d] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:brightness-105 disabled:opacity-60 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -832,65 +1210,384 @@ export function AdminPage() {
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {dbProducts.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] p-4 flex gap-3.5 items-center"
-                  >
-                    <img
-                      src={item.image || DEFAULT_PRODUCTS[0].image}
-                      alt={item.name}
-                      className="w-20 h-20 rounded-xl object-cover bg-[#ece3d6] shrink-0"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <span className="text-[11px] uppercase tracking-wider font-bold text-[#86570f] dark:text-[#e5a362]">
-                        {item.cat}
-                      </span>
-                      <h3 className="font-display text-base truncate">{item.name}</h3>
-                      <p className="text-sm font-bold tabular-price">{formatTaka(item.price)}</p>
-                      <div className="flex gap-2 mt-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(item.id);
-                            setPName(item.name);
-                            setPCat(item.cat);
-                            setPPrice(String(item.price));
-                            setPOld(item.old ? String(item.old) : '');
-                            setPTag(item.tag || '');
-                            setPDesc(item.desc || '');
-                            setPImage(item.image || '');
-                            setPThumb(item.thumb || '');
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#dccfbe] dark:border-[#3d2f25] text-xs hover:border-[#cf9a3e] cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteProduct(item.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-400/40 text-xs text-red-700 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Delete</span>
-                        </button>
+                {dbProducts.map((item) => {
+                  const photoCount = item.images?.length || (item.image ? 1 : 0);
+                  const colorCount = item.colors?.length || 0;
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] p-4 flex gap-3.5 items-center"
+                    >
+                      <img
+                        src={item.image || DEFAULT_PRODUCTS[0].image}
+                        alt={item.name}
+                        className="w-20 h-20 rounded-xl object-cover bg-[#ece3d6] shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <span className="text-[11px] uppercase tracking-wider font-bold text-[#86570f] dark:text-[#e5a362]">
+                          {item.cat}
+                        </span>
+                        <h3 className="font-display text-base truncate">{item.name}</h3>
+                        <p className="text-sm font-bold tabular-price">{formatTaka(item.price)}</p>
+                        <div className="flex flex-wrap gap-1.5 mt-1 text-[10px] text-[#6a584b] dark:text-[#b8a898]">
+                          <span>{photoCount} Photo{photoCount === 1 ? '' : 's'}</span>
+                          {colorCount > 0 && <span>· {colorCount} Colors</span>}
+                          {item.video && <span>· Video</span>}
+                        </div>
+                        <div className="flex gap-2 mt-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingId(item.id);
+                              setPName(item.name);
+                              setPCat(item.cat);
+                              setPPrice(String(item.price));
+                              setPOld(item.old ? String(item.old) : '');
+                              setPTag(item.tag || '');
+                              setPDesc(item.desc || '');
+                              const existingGallery =
+                                item.images && item.images.length > 0
+                                  ? item.images
+                                  : item.image
+                                    ? [item.image]
+                                    : [];
+                              setPImages(existingGallery);
+                              setPThumb(item.thumb || '');
+                              setPColors(item.colors || []);
+                              setPVideo(item.video || '');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#dccfbe] dark:border-[#3d2f25] text-xs hover:border-[#cf9a3e] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProduct(item.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-400/40 text-xs text-red-700 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
         )}
 
-        {/* Orders Tab */}
+        {/* Orders Tab (Excel Sheet + Financial Summary) */}
         {tab === 'orders' && (
-          <div className="space-y-4">
-            {orders.length === 0 ? (
-              <p className="text-sm text-[#6a584b] dark:text-[#b8a898]">No customer orders yet.</p>
+          <div className="space-y-6">
+            {/* Financial & Delivery KPI Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="rounded-2xl bg-white dark:bg-[#241a14] border border-emerald-500/35 p-4">
+                <div className="flex items-center justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span>Delivered (টাকা পেলাম)</span>
+                  <CheckCircle2 className="w-4 h-4" />
+                </div>
+                <div className="text-2xl font-bold mt-1.5 tabular-price text-emerald-700 dark:text-emerald-300">
+                  {formatTaka(orderSummary.deliveredRevenue)}
+                </div>
+                <p className="text-xs text-[#6a584b] dark:text-[#b8a898] mt-0.5">
+                  {orderSummary.deliveredCount} delivered order{orderSummary.deliveredCount === 1 ? '' : 's'}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#cf9a3e]/40 p-4">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#86570f] dark:text-[#e5a362]">
+                  <span>Confirmed (Processing)</span>
+                  <ShoppingBag className="w-4 h-4" />
+                </div>
+                <div className="text-2xl font-bold mt-1.5 tabular-price">
+                  {formatTaka(orderSummary.confirmedValue)}
+                </div>
+                <p className="text-xs text-[#6a584b] dark:text-[#b8a898] mt-0.5">
+                  {orderSummary.confirmedCount} confirmed order{orderSummary.confirmedCount === 1 ? '' : 's'}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] p-4">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#6a584b] dark:text-[#b8a898]">
+                  <span>New Orders (Pending)</span>
+                  <Clock className="w-4 h-4" />
+                </div>
+                <div className="text-2xl font-bold mt-1.5 tabular-price">
+                  {formatTaka(orderSummary.newValue)}
+                </div>
+                <p className="text-xs text-[#6a584b] dark:text-[#b8a898] mt-0.5">
+                  {orderSummary.newCount} pending order{orderSummary.newCount === 1 ? '' : 's'}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-white dark:bg-[#241a14] border border-red-400/35 p-4">
+                <div className="flex items-center justify-between text-xs font-semibold text-red-700 dark:text-red-400">
+                  <span>Cancelled Orders</span>
+                  <XCircle className="w-4 h-4" />
+                </div>
+                <div className="text-2xl font-bold mt-1.5 tabular-price text-red-700 dark:text-red-400">
+                  {formatTaka(orderSummary.cancelledValue)}
+                </div>
+                <p className="text-xs text-[#6a584b] dark:text-[#b8a898] mt-0.5">
+                  {orderSummary.cancelledCount} cancelled order{orderSummary.cancelledCount === 1 ? '' : 's'}
+                </p>
+              </div>
+            </div>
+
+            {/* Search, Filter & Excel Export Bar */}
+            <div className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <Search className="w-4 h-4 text-[#6a584b] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Search customer, phone, product, ID..."
+                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-[#dccfbe] dark:border-[#3d2f25] bg-[#f7f2ea]/40 dark:bg-[#17110d] text-xs"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(['All', 'Delivered', 'Confirmed', 'New', 'Cancelled'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setOrderStatusFilter(st)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        orderStatusFilter === st
+                          ? 'bg-[#cf9a3e] text-[#22140d]'
+                          : 'border border-[#dccfbe] dark:border-[#3d2f25] hover:border-[#cf9a3e]'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-[#dccfbe] dark:border-[#3d2f25] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setOrderViewMode('sheet')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      orderViewMode === 'sheet'
+                        ? 'bg-[#22140d] text-[#f6efe2] dark:bg-[#cf9a3e] dark:text-[#22140d]'
+                        : 'hover:bg-[#f7f2ea] dark:hover:bg-[#17110d]'
+                    }`}
+                  >
+                    <TableIcon className="w-3.5 h-3.5" />
+                    <span>Excel Sheet</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrderViewMode('cards')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      orderViewMode === 'cards'
+                        ? 'bg-[#22140d] text-[#f6efe2] dark:bg-[#cf9a3e] dark:text-[#22140d]'
+                        : 'hover:bg-[#f7f2ea] dark:hover:bg-[#17110d]'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>Cards</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={filteredOrders.length === 0}
+                  onClick={() => downloadOrdersXlsx(filteredOrders)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#177a42] text-white text-xs font-semibold hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>Download Excel (.xlsx)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={filteredOrders.length === 0}
+                  onClick={() => downloadOrdersCsv(filteredOrders)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#dccfbe] dark:border-[#3d2f25] text-xs font-semibold hover:border-[#cf9a3e] disabled:opacity-50 cursor-pointer"
+                >
+                  <span>CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {filteredOrders.length === 0 ? (
+              <p className="text-sm text-[#6a584b] dark:text-[#b8a898]">
+                {orders.length === 0
+                  ? 'No customer orders yet.'
+                  : 'No orders match your current search or filter.'}
+              </p>
+            ) : orderViewMode === 'sheet' ? (
+              <div className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] overflow-hidden shadow-sm">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#22140d] text-[#f6efe2] border-b border-[#3d2f25]">
+                        <th className="py-3 px-3 font-semibold border-r border-white/10">SL</th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 whitespace-nowrap">
+                          Order ID &amp; Date
+                        </th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 whitespace-nowrap">
+                          Customer &amp; Phone
+                        </th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 min-w-[180px]">
+                          Address
+                        </th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 min-w-[210px]">
+                          Ordered Product(s)
+                        </th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10">Payment</th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 text-right whitespace-nowrap">
+                          Order Total
+                        </th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 text-right whitespace-nowrap">
+                          Received (৳)
+                        </th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 whitespace-nowrap">
+                          Delivery Status
+                        </th>
+                        <th className="py-3 px-3 font-semibold border-r border-white/10 min-w-[120px]">
+                          Note
+                        </th>
+                        <th className="py-3 px-3 font-semibold text-center">Del</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredOrders.map((order, idx) => {
+                        const isDelivered = order.status === 'Delivered';
+                        const isCancelled = order.status === 'Cancelled';
+                        return (
+                          <tr
+                            key={order.id}
+                            className={`border-b border-[#dccfbe]/70 dark:border-[#3d2f25] ${
+                              idx % 2 === 1
+                                ? 'bg-[#f7f2ea]/45 dark:bg-[#17110d]/40'
+                                : 'bg-white dark:bg-[#241a14]'
+                            }`}
+                          >
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] tabular-price font-semibold">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] whitespace-nowrap">
+                              <span className="font-bold block tabular-price">{order.id}</span>
+                              <span className="text-[11px] text-[#6a584b] dark:text-[#b8a898]">
+                                {formatOrderDateBd(order.createdAt)}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] whitespace-nowrap">
+                              <span className="font-semibold block">{order.name}</span>
+                              <a
+                                href={`tel:${order.phone}`}
+                                className="text-[11px] text-[#86570f] dark:text-[#e5a362] hover:underline tabular-price"
+                              >
+                                {order.phone}
+                              </a>
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] text-[#4a3a2e] dark:text-[#d6c6b6]">
+                              {order.address}
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25]">
+                              <ul className="space-y-0.5">
+                                {order.items.map((i, k) => (
+                                  <li key={`${i.id}-${k}`}>
+                                    <span className="font-medium">{i.name}</span> × {i.qty}{' '}
+                                    <span className="text-[#6a584b] dark:text-[#b8a898] tabular-price">
+                                      ({formatTaka(i.price)})
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] whitespace-nowrap">
+                              <span className="px-2 py-0.5 rounded bg-[#cf9a3e]/20 text-[#86570f] dark:text-[#e5a362] font-bold">
+                                {order.paymentMethod}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] text-right font-bold tabular-price whitespace-nowrap">
+                              {formatTaka(order.total)}
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] text-right font-bold tabular-price whitespace-nowrap">
+                              {isDelivered ? (
+                                <span className="text-emerald-700 dark:text-emerald-400">
+                                  {formatTaka(order.total)}
+                                </span>
+                              ) : isCancelled ? (
+                                <span className="text-red-600 dark:text-red-400">৳ 0 (Cancelled)</span>
+                              ) : (
+                                <span className="text-[#6a584b] dark:text-[#b8a898]">Pending</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25]">
+                              <select
+                                aria-label={`Order status for ${order.name}`}
+                                value={order.status}
+                                onChange={(e) =>
+                                  handleUpdateOrderStatus(
+                                    order.id,
+                                    e.target.value as OrderDoc['status'],
+                                  )
+                                }
+                                className={`px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                                  isDelivered
+                                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                                    : isCancelled
+                                      ? 'border-red-500/50 bg-red-500/15 text-red-700 dark:text-red-300'
+                                      : order.status === 'Confirmed'
+                                        ? 'border-[#cf9a3e] bg-[#cf9a3e]/20 text-[#86570f] dark:text-[#e5a362]'
+                                        : 'border-[#dccfbe] dark:border-[#3d2f25] bg-[#f7f2ea] dark:bg-[#17110d]'
+                                }`}
+                              >
+                                <option value="New">New</option>
+                                <option value="Confirmed">Confirmed</option>
+                                <option value="Delivered">Delivered</option>
+                                <option value="Cancelled">Cancelled</option>
+                              </select>
+                            </td>
+                            <td className="py-2.5 px-3 border-r border-[#dccfbe]/50 dark:border-[#3d2f25] text-[#6a584b] dark:text-[#b8a898]">
+                              {order.note || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <button
+                                type="button"
+                                aria-label={`Delete order ${order.id}`}
+                                onClick={() => handleDeleteOrder(order.id)}
+                                className="p-1.5 rounded border border-red-400/40 text-red-700 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-[#ece3d6] dark:bg-[#17110d] font-bold border-t-2 border-[#cf9a3e]">
+                        <td colSpan={6} className="py-3 px-3 text-right">
+                          Sheet Summary ({filteredSummary.totalOrders} Orders · {filteredSummary.deliveredCount} Delivered · {filteredSummary.cancelledCount} Cancelled):
+                        </td>
+                        <td className="py-3 px-3 text-right tabular-price whitespace-nowrap">
+                          {formatTaka(filteredSummary.totalValue)}
+                        </td>
+                        <td className="py-3 px-3 text-right tabular-price whitespace-nowrap text-emerald-700 dark:text-emerald-400">
+                          {formatTaka(filteredSummary.deliveredRevenue)}
+                        </td>
+                        <td colSpan={3} className="py-3 px-3 text-xs text-red-700 dark:text-red-400 tabular-price">
+                          Cancelled: {formatTaka(filteredSummary.cancelledValue)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
             ) : (
-              orders.map((order) => (
+              filteredOrders.map((order) => (
                 <div
                   key={order.id}
                   className="rounded-2xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -898,6 +1595,9 @@ export function AdminPage() {
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <strong className="font-display text-lg">{order.name}</strong>
+                      <span className="text-[11px] font-mono text-[#6a584b] dark:text-[#b8a898]">
+                        {order.id}
+                      </span>
                       <span className="text-xs px-2 py-0.5 rounded bg-[#cf9a3e]/20 text-[#86570f] dark:text-[#e5a362] font-bold">
                         {order.paymentMethod}
                       </span>

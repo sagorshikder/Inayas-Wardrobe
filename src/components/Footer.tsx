@@ -153,8 +153,9 @@ export function Footer() {
           </div>
         </div>
 
-        <div className="max-w-[1240px] mx-auto px-6 mt-8 pt-4 border-t border-white/15 text-center text-xs">
-          {siteText.copy}
+        <div className="max-w-[1240px] mx-auto px-6 mt-8 pt-4 border-t border-white/15 text-center text-xs space-y-1.5">
+          <p>{siteText.copy}</p>
+          <p className="text-[#cf9a3e] font-medium tracking-wide">Develop by Sagor Shikder</p>
         </div>
       </footer>
 

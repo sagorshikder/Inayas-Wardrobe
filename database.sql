@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS `products` (
   `image` LONGTEXT NOT NULL,
   `thumb` LONGTEXT DEFAULT NULL,
   `images_json` LONGTEXT DEFAULT NULL,
+  `colors_json` LONGTEXT DEFAULT NULL,
+  `video_url` LONGTEXT DEFAULT NULL,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_products_cat` (`cat`),

@@ -1,4 +1,4 @@
-import { Heart } from 'lucide-react';
+import { Film, Heart, Images } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { ProductRecord } from '../data/catalog';
 import { formatTaka } from '../utils/commerce';
@@ -6,6 +6,9 @@ import { formatTaka } from '../utils/commerce';
 export function ProductCard({ product }: { product: ProductRecord }) {
   const { navigate, addToCart, openCheckout, wishlist, toggleWishlist, t } = useStore();
   const wished = wishlist.includes(product.id);
+  const photoCount = product.images?.filter(Boolean).length || 1;
+  const hasVideo = Boolean(product.video);
+  const colors = product.colors || [];
 
   return (
     <article className="group flex flex-col min-w-0 rounded-xl bg-white dark:bg-[#241a14] border border-[#dccfbe] dark:border-[#3d2f25] overflow-hidden shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all">
@@ -27,6 +30,23 @@ export function ProductCard({ product }: { product: ProductRecord }) {
         >
           <Heart className={`w-4 h-4 ${wished ? 'fill-current' : ''}`} />
         </button>
+
+        {(photoCount > 1 || hasVideo) && (
+          <div className="absolute left-2.5 bottom-2.5 z-10 flex items-center gap-1.5">
+            {photoCount > 1 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] font-medium">
+                <Images className="w-3 h-3" />
+                <span>{photoCount}</span>
+              </span>
+            )}
+            {hasVideo && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/65 text-[#cf9a3e] text-[10px] font-medium">
+                <Film className="w-3 h-3" />
+                <span>Video</span>
+              </span>
+            )}
+          </div>
+        )}
 
         <a
           href={`/product?id=${encodeURIComponent(product.id)}`}
@@ -63,6 +83,24 @@ export function ProductCard({ product }: { product: ProductRecord }) {
             {product.name}
           </a>
         </h3>
+
+        {colors.length > 0 && (
+          <div className="flex items-center gap-1 mb-2" aria-label="Available colors">
+            {colors.slice(0, 5).map((c) => (
+              <span
+                key={c.name}
+                title={c.name}
+                className="w-3 h-3 rounded-full border border-black/20"
+                style={{ backgroundColor: c.hex }}
+              />
+            ))}
+            {colors.length > 5 && (
+              <span className="text-[10px] text-[#6a584b] dark:text-[#b8a898]">
+                +{colors.length - 5}
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="flex items-baseline gap-2 mb-1.5 tabular-price">
           <span className="text-lg font-bold text-[#86570f] dark:text-[#e5a362]">

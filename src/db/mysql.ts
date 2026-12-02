@@ -104,12 +104,31 @@ export async function ensureMysqlSchema(): Promise<void> {
       image LONGTEXT NOT NULL,
       thumb LONGTEXT DEFAULT NULL,
       images_json LONGTEXT DEFAULT NULL,
+      colors_json LONGTEXT DEFAULT NULL,
+      video_url LONGTEXT DEFAULT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       KEY idx_products_cat (cat),
       KEY idx_products_created (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Safely migrate existing live MySQL databases if new columns are missing
+  try {
+    const [cols] = await db.query<RowDataPacket[]>(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'products'`,
+    );
+    const colNames = new Set(cols.map((c) => String(c.COLUMN_NAME)));
+    if (!colNames.has('colors_json')) {
+      await db.query('ALTER TABLE products ADD COLUMN colors_json LONGTEXT DEFAULT NULL');
+    }
+    if (!colNames.has('video_url')) {
+      await db.query('ALTER TABLE products ADD COLUMN video_url LONGTEXT DEFAULT NULL');
+    }
+  } catch (err) {
+    console.warn('Could not verify optional product columns:', err);
+  }
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS orders (

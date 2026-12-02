@@ -54,6 +54,7 @@ import {
   updateProduct,
   type DbInquiry,
   type DbOrder,
+  type DbProductColor,
 } from './src/db/repository.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -669,6 +670,40 @@ async function startServer() {
     }
   });
 
+  function sanitizeProductImages(raw: unknown, fallbackImage?: string): string[] {
+    const arr = Array.isArray(raw) ? raw.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const deduped = Array.from(new Set(arr)).slice(0, 12);
+    if (deduped.length > 0) return deduped;
+    return fallbackImage ? [fallbackImage] : [];
+  }
+
+  function sanitizeProductColors(raw: unknown): DbProductColor[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const cleaned: DbProductColor[] = [];
+    for (const item of raw.slice(0, 12)) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const name = String(rec.name || '').trim().slice(0, 48);
+      const rawHex = String(rec.hex || '#6b4a32').trim();
+      const hex = /^#[0-9a-fA-F]{3,8}$/.test(rawHex) ? rawHex : '#6b4a32';
+      const image = typeof rec.image === 'string' && rec.image.trim() ? rec.image.trim() : undefined;
+      if (name) {
+        cleaned.push({ name, hex, ...(image ? { image } : {}) });
+      }
+    }
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+
+  function sanitizeVideoUrl(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    const val = raw.trim();
+    if (!val) return '';
+    if (val.startsWith('/uploads/') || /^https?:\/\//i.test(val)) {
+      return val.slice(0, 500);
+    }
+    return undefined;
+  }
+
   // ---- Protected Admin Management API ----
   app.post('/api/admin/upload', requireAdmin, async (req, res) => {
     try {
@@ -694,6 +729,41 @@ async function startServer() {
       res.status(500).json({ error: 'Failed to store uploaded image.' });
     }
   });
+
+  app.post(
+    '/api/admin/upload-video',
+    requireAdmin,
+    express.raw({
+      type: ['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'],
+      limit: '30mb',
+    }),
+    async (req, res) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (!buffer.length) {
+          res.status(400).json({ error: 'Empty video file.' });
+          return;
+        }
+        if (buffer.length > 30 * 1024 * 1024) {
+          res.status(413).json({ error: 'Video file is too large (max 30 MB).' });
+          return;
+        }
+        const contentType = String(req.headers['content-type'] || '').toLowerCase();
+        const ext = contentType.includes('webm')
+          ? 'webm'
+          : contentType.includes('quicktime')
+            ? 'mov'
+            : 'mp4';
+        fs.mkdirSync(uploadsDir, { recursive: true });
+        const filename = `vid-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`;
+        fs.writeFileSync(path.join(uploadsDir, filename), buffer);
+        res.status(201).json({ url: `/uploads/${filename}` });
+      } catch (error) {
+        console.error('Video upload error:', error);
+        res.status(500).json({ error: 'Failed to store uploaded video.' });
+      }
+    },
+  );
 
   app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
     try {
@@ -729,6 +799,11 @@ async function startServer() {
         res.status(400).json({ error: 'Product name and valid price are required.' });
         return;
       }
+      const images = sanitizeProductImages(b.images, b.image ? String(b.image) : undefined);
+      const primaryImage = String(b.image || images[0] || '');
+      const colors = sanitizeProductColors(b.colors);
+      const video = sanitizeVideoUrl(b.video);
+
       const product = await createProduct({
         name,
         cat: String(b.cat || 'Wardrobe').trim(),
@@ -738,9 +813,11 @@ async function startServer() {
         tag: b.tag ? String(b.tag).trim() : undefined,
         rating: 4.9,
         reviews: 1,
-        image: String(b.image || ''),
+        image: primaryImage,
         thumb: b.thumb ? String(b.thumb) : undefined,
-        images: Array.isArray(b.images) ? b.images.map(String) : b.image ? [String(b.image)] : [],
+        images,
+        colors,
+        video: video || undefined,
       });
       res.status(201).json({ product });
     } catch (error) {
@@ -766,6 +843,8 @@ async function startServer() {
           image: String(item.image || ''),
           thumb: item.thumb ? String(item.thumb) : undefined,
           images: Array.isArray(item.images) ? item.images.map(String) : [String(item.image || '')],
+          colors: sanitizeProductColors(item.colors),
+          video: sanitizeVideoUrl(item.video) || undefined,
         });
       }
       const products = await listProducts();
@@ -780,6 +859,14 @@ async function startServer() {
     try {
       const id = String(req.params.id);
       const b = req.body || {};
+      const nextImages =
+        b.images !== undefined
+          ? sanitizeProductImages(b.images, b.image ? String(b.image) : undefined)
+          : undefined;
+      const nextColors =
+        b.colors !== undefined ? sanitizeProductColors(b.colors) || [] : undefined;
+      const nextVideo = b.video !== undefined ? sanitizeVideoUrl(b.video) ?? '' : undefined;
+
       const ok = await updateProduct(id, {
         name: b.name !== undefined ? String(b.name).trim() : undefined,
         cat: b.cat !== undefined ? String(b.cat).trim() : undefined,
@@ -787,9 +874,11 @@ async function startServer() {
         old: b.old !== undefined ? Math.max(0, Number(b.old) || 0) : undefined,
         desc: b.desc !== undefined ? String(b.desc).trim() : undefined,
         tag: b.tag !== undefined ? String(b.tag).trim() : undefined,
-        image: b.image !== undefined ? String(b.image) : undefined,
+        image: b.image !== undefined ? String(b.image) : nextImages?.[0],
         thumb: b.thumb !== undefined ? String(b.thumb) : undefined,
-        images: Array.isArray(b.images) ? b.images.map(String) : undefined,
+        images: nextImages,
+        colors: nextColors,
+        video: nextVideo,
       });
       if (!ok) {
         res.status(404).json({ error: 'Product not found' });

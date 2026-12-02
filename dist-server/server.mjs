@@ -422,12 +422,29 @@ async function ensureMysqlSchema() {
       image LONGTEXT NOT NULL,
       thumb LONGTEXT DEFAULT NULL,
       images_json LONGTEXT DEFAULT NULL,
+      colors_json LONGTEXT DEFAULT NULL,
+      video_url LONGTEXT DEFAULT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       KEY idx_products_cat (cat),
       KEY idx_products_created (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+  try {
+    const [cols] = await db.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'products'`
+    );
+    const colNames = new Set(cols.map((c) => String(c.COLUMN_NAME)));
+    if (!colNames.has("colors_json")) {
+      await db.query("ALTER TABLE products ADD COLUMN colors_json LONGTEXT DEFAULT NULL");
+    }
+    if (!colNames.has("video_url")) {
+      await db.query("ALTER TABLE products ADD COLUMN video_url LONGTEXT DEFAULT NULL");
+    }
+  } catch (err) {
+    console.warn("Could not verify optional product columns:", err);
+  }
   await db.query(`
     CREATE TABLE IF NOT EXISTS orders (
       id VARCHAR(64) NOT NULL,
@@ -621,10 +638,11 @@ async function listProducts() {
     await ensureMysqlSchema();
     const db = getMysqlPool();
     const [rows] = await db.query(
-      "SELECT id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json, created_at FROM products ORDER BY created_at DESC"
+      "SELECT id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json, colors_json, video_url, created_at FROM products ORDER BY created_at DESC"
     );
     return rows.map((r) => {
       const imgs = parseJsonSafe(r.images_json, []);
+      const colors = parseJsonSafe(r.colors_json, []);
       return {
         id: String(r.id),
         name: String(r.name),
@@ -638,6 +656,8 @@ async function listProducts() {
         image: String(r.thumb || r.image || ""),
         thumb: r.thumb ? String(r.thumb) : void 0,
         images: imgs.length ? imgs : r.image ? [String(r.image)] : void 0,
+        colors: colors.length ? colors : void 0,
+        video: r.video_url ? String(r.video_url) : void 0,
         createdAt: new Date(r.created_at).toISOString()
       };
     });
@@ -649,16 +669,18 @@ async function createProduct(input) {
   const id = input.id || randomUUID();
   const createdAt = (/* @__PURE__ */ new Date()).toISOString();
   const images = input.images && input.images.length ? input.images : input.image ? [input.image] : [];
+  const colors = input.colors && input.colors.length ? input.colors : void 0;
+  const video = input.video?.trim() || void 0;
   if (isMysqlConfigured()) {
     await ensureMysqlSchema();
     const db = getMysqlPool();
     await db.query(
-      `INSERT INTO products (id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO products (id, name, cat, price, old_price, description, tag, rating, reviews_count, image, thumb, images_json, colors_json, video_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          name = VALUES(name), cat = VALUES(cat), price = VALUES(price), old_price = VALUES(old_price),
          description = VALUES(description), tag = VALUES(tag), image = VALUES(image),
-         thumb = VALUES(thumb), images_json = VALUES(images_json)`,
+         thumb = VALUES(thumb), images_json = VALUES(images_json), colors_json = VALUES(colors_json), video_url = VALUES(video_url)`,
       [
         id,
         input.name,
@@ -669,15 +691,17 @@ async function createProduct(input) {
         input.tag || null,
         Number(input.rating) || 4.9,
         Number(input.reviews) || 1,
-        input.image || "",
+        input.image || images[0] || "",
         input.thumb || null,
-        JSON.stringify(images)
+        JSON.stringify(images),
+        colors ? JSON.stringify(colors) : null,
+        video || null
       ]
     );
-    return { ...input, id, images, createdAt };
+    return { ...input, id, images, colors, video, createdAt };
   }
   const store = readLocalStore();
-  const record = { ...input, id, images, createdAt };
+  const record = { ...input, id, images, colors, video, createdAt };
   const idx = store.products.findIndex((p) => p.id === id);
   if (idx >= 0) {
     store.products[idx] = record;
@@ -692,15 +716,17 @@ async function updateProduct(id, input) {
     await ensureMysqlSchema();
     const db = getMysqlPool();
     const [existingRows] = await db.query(
-      "SELECT id, name, cat, price, old_price, description, tag, image, thumb, images_json FROM products WHERE id = ? LIMIT 1",
+      "SELECT id, name, cat, price, old_price, description, tag, image, thumb, images_json, colors_json, video_url FROM products WHERE id = ? LIMIT 1",
       [id]
     );
     const existing = existingRows[0];
     if (!existing) return false;
     const nextImages = input.images ?? (input.image ? [input.image] : parseJsonSafe(existing.images_json, []));
+    const nextColors = input.colors !== void 0 ? input.colors : parseJsonSafe(existing.colors_json, []);
+    const nextVideo = input.video !== void 0 ? input.video : existing.video_url;
     await db.query(
       `UPDATE products
-       SET name = ?, cat = ?, price = ?, old_price = ?, description = ?, tag = ?, image = ?, thumb = ?, images_json = ?
+       SET name = ?, cat = ?, price = ?, old_price = ?, description = ?, tag = ?, image = ?, thumb = ?, images_json = ?, colors_json = ?, video_url = ?
        WHERE id = ?`,
       [
         input.name ?? existing.name,
@@ -712,6 +738,8 @@ async function updateProduct(id, input) {
         input.image ?? existing.image,
         input.thumb !== void 0 ? input.thumb || null : existing.thumb,
         JSON.stringify(nextImages),
+        nextColors && nextColors.length ? JSON.stringify(nextColors) : null,
+        nextVideo ? String(nextVideo).trim() || null : null,
         id
       ]
     );
@@ -1573,6 +1601,37 @@ async function startServer() {
       res.status(500).json({ error: "Could not submit inquiry." });
     }
   });
+  function sanitizeProductImages(raw, fallbackImage) {
+    const arr = Array.isArray(raw) ? raw.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    const deduped = Array.from(new Set(arr)).slice(0, 12);
+    if (deduped.length > 0) return deduped;
+    return fallbackImage ? [fallbackImage] : [];
+  }
+  function sanitizeProductColors(raw) {
+    if (!Array.isArray(raw)) return void 0;
+    const cleaned = [];
+    for (const item of raw.slice(0, 12)) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item;
+      const name = String(rec.name || "").trim().slice(0, 48);
+      const rawHex = String(rec.hex || "#6b4a32").trim();
+      const hex = /^#[0-9a-fA-F]{3,8}$/.test(rawHex) ? rawHex : "#6b4a32";
+      const image = typeof rec.image === "string" && rec.image.trim() ? rec.image.trim() : void 0;
+      if (name) {
+        cleaned.push({ name, hex, ...image ? { image } : {} });
+      }
+    }
+    return cleaned.length > 0 ? cleaned : void 0;
+  }
+  function sanitizeVideoUrl(raw) {
+    if (typeof raw !== "string") return void 0;
+    const val = raw.trim();
+    if (!val) return "";
+    if (val.startsWith("/uploads/") || /^https?:\/\//i.test(val)) {
+      return val.slice(0, 500);
+    }
+    return void 0;
+  }
   app.post("/api/admin/upload", requireAdmin, async (req, res) => {
     try {
       const dataUrl = String(req.body?.dataUrl || "");
@@ -1597,6 +1656,36 @@ async function startServer() {
       res.status(500).json({ error: "Failed to store uploaded image." });
     }
   });
+  app.post(
+    "/api/admin/upload-video",
+    requireAdmin,
+    express.raw({
+      type: ["video/mp4", "video/webm", "video/quicktime", "application/octet-stream"],
+      limit: "30mb"
+    }),
+    async (req, res) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (!buffer.length) {
+          res.status(400).json({ error: "Empty video file." });
+          return;
+        }
+        if (buffer.length > 30 * 1024 * 1024) {
+          res.status(413).json({ error: "Video file is too large (max 30 MB)." });
+          return;
+        }
+        const contentType = String(req.headers["content-type"] || "").toLowerCase();
+        const ext = contentType.includes("webm") ? "webm" : contentType.includes("quicktime") ? "mov" : "mp4";
+        fs3.mkdirSync(uploadsDir, { recursive: true });
+        const filename = `vid-${Date.now()}-${randomUUID2().slice(0, 8)}.${ext}`;
+        fs3.writeFileSync(path3.join(uploadsDir, filename), buffer);
+        res.status(201).json({ url: `/uploads/${filename}` });
+      } catch (error) {
+        console.error("Video upload error:", error);
+        res.status(500).json({ error: "Failed to store uploaded video." });
+      }
+    }
+  );
   app.get("/api/admin/overview", requireAdmin, async (_req, res) => {
     try {
       const [products, orders, inquiries, gallery, reviews, settings] = await Promise.all([
@@ -1630,6 +1719,10 @@ async function startServer() {
         res.status(400).json({ error: "Product name and valid price are required." });
         return;
       }
+      const images = sanitizeProductImages(b.images, b.image ? String(b.image) : void 0);
+      const primaryImage = String(b.image || images[0] || "");
+      const colors = sanitizeProductColors(b.colors);
+      const video = sanitizeVideoUrl(b.video);
       const product = await createProduct({
         name,
         cat: String(b.cat || "Wardrobe").trim(),
@@ -1639,9 +1732,11 @@ async function startServer() {
         tag: b.tag ? String(b.tag).trim() : void 0,
         rating: 4.9,
         reviews: 1,
-        image: String(b.image || ""),
+        image: primaryImage,
         thumb: b.thumb ? String(b.thumb) : void 0,
-        images: Array.isArray(b.images) ? b.images.map(String) : b.image ? [String(b.image)] : []
+        images,
+        colors,
+        video: video || void 0
       });
       res.status(201).json({ product });
     } catch (error) {
@@ -1665,7 +1760,9 @@ async function startServer() {
           reviews: Number(item.reviews) || 0,
           image: String(item.image || ""),
           thumb: item.thumb ? String(item.thumb) : void 0,
-          images: Array.isArray(item.images) ? item.images.map(String) : [String(item.image || "")]
+          images: Array.isArray(item.images) ? item.images.map(String) : [String(item.image || "")],
+          colors: sanitizeProductColors(item.colors),
+          video: sanitizeVideoUrl(item.video) || void 0
         });
       }
       const products = await listProducts();
@@ -1679,6 +1776,9 @@ async function startServer() {
     try {
       const id = String(req.params.id);
       const b = req.body || {};
+      const nextImages = b.images !== void 0 ? sanitizeProductImages(b.images, b.image ? String(b.image) : void 0) : void 0;
+      const nextColors = b.colors !== void 0 ? sanitizeProductColors(b.colors) || [] : void 0;
+      const nextVideo = b.video !== void 0 ? sanitizeVideoUrl(b.video) ?? "" : void 0;
       const ok = await updateProduct(id, {
         name: b.name !== void 0 ? String(b.name).trim() : void 0,
         cat: b.cat !== void 0 ? String(b.cat).trim() : void 0,
@@ -1686,9 +1786,11 @@ async function startServer() {
         old: b.old !== void 0 ? Math.max(0, Number(b.old) || 0) : void 0,
         desc: b.desc !== void 0 ? String(b.desc).trim() : void 0,
         tag: b.tag !== void 0 ? String(b.tag).trim() : void 0,
-        image: b.image !== void 0 ? String(b.image) : void 0,
+        image: b.image !== void 0 ? String(b.image) : nextImages?.[0],
         thumb: b.thumb !== void 0 ? String(b.thumb) : void 0,
-        images: Array.isArray(b.images) ? b.images.map(String) : void 0
+        images: nextImages,
+        colors: nextColors,
+        video: nextVideo
       });
       if (!ok) {
         res.status(404).json({ error: "Product not found" });
